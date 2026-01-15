@@ -1,0 +1,451 @@
+name: chat-feature-implementation
+description: Complete implementation of chat application feature with messages, attachments, and memory sync
+version: 1.0.0
+
+initialState: create_database_migration
+
+states:
+  create_database_migration:
+    type: create_file
+    filePath: migrations/migration_015_add_chats.sql
+    contentDescription: |
+      Create PostgreSQL migration with 4 tables:
+      1. chats (id uuid PK, user_id uuid FK, title text, created_at, updated_at, deleted_at)
+      2. chat_messages (id uuid PK, chat_id uuid FK, role text, content text, token_count int, created_at, deleted_at)
+      3. chat_attachments (id uuid PK, message_id uuid FK, file_name text, file_path text, file_size bigint, mime_type text, created_at)
+      4. chat_message_checkpoints (id uuid PK, chat_id uuid FK, message_id uuid FK, checkpoint_number int, created_at)
+      
+      Include indexes:
+      - chats: user_id, created_at, deleted_at
+      - chat_messages: chat_id, created_at, deleted_at
+      - chat_attachments: message_id
+      - chat_message_checkpoints: chat_id, checkpoint_number (unique together)
+      
+      Add foreign key constraints with ON DELETE CASCADE.
+      Use snake_case for all database identifiers.
+    nextState: create_domain_models
+    onError: error_recovery_migration
+
+  create_domain_models:
+    type: create_file
+    filePath: src/domain/chat.ts
+    contentDescription: |
+      Create 4 domain model classes with two-block documentation:
+      
+      1. Chat class:
+         - Properties: id, userId, title, createdAt, updatedAt, deletedAt (all camelCase)
+         - Static fromDbRow(row: DbChatRow): Chat
+         - Method toDbRow(): DbChatRow
+         - Constructor with all properties
+      
+      2. ChatMessage class:
+         - Properties: id, chatId, role ('user'|'assistant'|'system'), content, tokenCount, createdAt, deletedAt
+         - Static fromDbRow(row: DbChatMessageRow): ChatMessage
+         - Method toDbRow(): DbChatMessageRow
+      
+      3. ChatAttachment class:
+         - Properties: id, messageId, fileName, filePath, fileSize, mimeType, createdAt
+         - Static fromDbRow(row: DbChatAttachmentRow): ChatAttachment
+         - Method toDbRow(): DbChatAttachmentRow
+      
+      4. ChatMessageCheckpoint class:
+         - Properties: id, chatId, messageId, checkpointNumber, createdAt
+         - Static fromDbRow(row: DbChatMessageCheckpointRow): ChatMessageCheckpoint
+         - Method toDbRow(): DbChatMessageCheckpointRow
+      
+      All classes must have:
+      - Agent metadata block (/* @scope, @uses, @category Domain */)
+      - JSDoc block (/** description, @example, @param, @returns */)
+      - Explicit return types on all methods
+      - TypeScript strict mode compliance
+    nextState: create_chat_repository
+    onError: error_recovery_domain
+
+  create_chat_repository:
+    type: create_file
+    filePath: src/repositories/chat-repository.ts
+    contentDescription: |
+      Create ChatRepository extending BaseRepository with two-block documentation:
+      
+      Methods to implement:
+      1. create(userId: string, title: string): Promise<Result<Chat>>
+         - Validate required fields using validateRequired
+         - Insert into chats table
+         - Return Chat domain model
+      
+      2. findById(id: string): Promise<Result<Chat | null>>
+         - Query by id WHERE deleted_at IS NULL
+         - Return Chat or null
+      
+      3. findByUserId(userId: string, limit?: number): Promise<Result<Chat[]>>
+         - Query all chats for user WHERE deleted_at IS NULL
+         - Order by created_at DESC
+         - Apply limit if provided
+      
+      4. update(id: string, title: string): Promise<Result<Chat>>
+         - Update title and updated_at
+         - Return updated Chat
+      
+      5. softDelete(id: string): Promise<Result<void>>
+         - Set deleted_at = NOW()
+         - Cascade handled by DB constraints
+      
+      Use this.catch() for error handling.
+      Return Result type: { success: boolean, data?: T, error?: string }
+      Import Chat from @/domain/chat
+      Import BaseRepository from @/repositories/base-repository
+    nextState: create_chat_message_repository
+    onError: error_recovery_repository
+
+  create_chat_message_repository:
+    type: create_file
+    filePath: src/repositories/chat-message-repository.ts
+    contentDescription: |
+      Create ChatMessageRepository extending BaseRepository with two-block documentation:
+      
+      Methods to implement:
+      1. create(chatId: string, role: string, content: string, tokenCount: number): Promise<Result<ChatMessage>>
+         - Validate required fields
+         - Insert into chat_messages
+         - Return ChatMessage domain model
+      
+      2. findByChatId(chatId: string, limit?: number): Promise<Result<ChatMessage[]>>
+         - Query messages WHERE chat_id = ? AND deleted_at IS NULL
+         - Order by created_at ASC
+         - Apply limit if provided
+      
+      3. findById(id: string): Promise<Result<ChatMessage | null>>
+         - Query by id WHERE deleted_at IS NULL
+      
+      4. softDelete(id: string): Promise<Result<void>>
+         - Set deleted_at = NOW()
+      
+      5. createAttachment(messageId: string, fileName: string, filePath: string, fileSize: number, mimeType: string): Promise<Result<ChatAttachment>>
+         - Insert into chat_attachments
+         - Return ChatAttachment domain model
+      
+      6. findAttachmentsByMessageId(messageId: string): Promise<Result<ChatAttachment[]>>
+         - Query attachments WHERE message_id = ?
+      
+      7. createCheckpoint(chatId: string, messageId: string, checkpointNumber: number): Promise<Result<ChatMessageCheckpoint>>
+         - Insert into chat_message_checkpoints
+         - Handle unique constraint on (chat_id, checkpoint_number)
+      
+      8. findCheckpointsByChatId(chatId: string): Promise<Result<ChatMessageCheckpoint[]>>
+         - Query checkpoints WHERE chat_id = ?
+         - Order by checkpoint_number ASC
+      
+      Use this.catch() for error handling.
+      Import ChatMessage, ChatAttachment, ChatMessageCheckpoint from @/domain/chat
+      Import BaseRepository from @/repositories/base-repository
+    nextState: create_chat_memory_sync_service
+    onError: error_recovery_repository
+
+  create_chat_memory_sync_service:
+    type: create_file
+    filePath: src/services/chat-memory-sync-service.ts
+    contentDescription: |
+      Create ChatMemorySyncService with two-block documentation:
+      
+      Purpose: Sync chat messages to memory system for context retrieval
+      
+      Constructor dependencies:
+      - chatMessageRepository: ChatMessageRepository
+      - memoryService: MemoryService (assume exists at @/services/memory-service)
+      
+      Methods to implement:
+      1. syncChatToMemory(chatId: string, userId: string): Promise<Result<void>>
+         - Fetch all messages for chat using chatMessageRepository.findByChatId()
+         - Format messages into memory entries
+         - Store in memory system using memoryService.storeMemory()
+         - Handle errors gracefully
+      
+      2. syncMessageToMemory(messageId: string, chatId: string, userId: string): Promise<Result<void>>
+         - Fetch single message using chatMessageRepository.findById()
+         - Format message into memory entry
+         - Store in memory system
+      
+      3. private formatMessageForMemory(message: ChatMessage): string
+         - Convert ChatMessage to string format for memory storage
+         - Include role and content
+      
+      Use async/await throughout.
+      Return Result type for all public methods.
+      Add comprehensive JSDoc with @example blocks.
+      
+      Agent metadata:
+      - @scope src/services/chat-memory-sync-service.ts > ChatMemorySyncService
+      - @uses ChatMessageRepository, MemoryService
+      - @category Memory
+      - @group chat-memory-sync
+    nextState: create_chat_api_routes
+    onError: error_recovery_service
+
+  create_chat_api_routes:
+    type: create_file
+    filePath: src/api/v1/chat.ts
+    contentDescription: |
+      Create Hono API routes with two-block documentation for each handler:
+      
+      Routes to implement:
+      1. POST /chats - Create new chat
+         - Body: { title: string }
+         - Extract userId from context (c.get('userId'))
+         - Call chatRepository.create()
+         - Return 201 with chat data
+      
+      2. GET /chats - List user's chats
+         - Query: ?limit=number (optional)
+         - Extract userId from context
+         - Call chatRepository.findByUserId()
+         - Return 200 with chats array
+      
+      3. GET /chats/:id - Get single chat
+         - Param: id
+         - Call chatRepository.findById()
+         - Return 404 if not found
+         - Return 200 with chat data
+      
+      4. PUT /chats/:id - Update chat title
+         - Param: id
+         - Body: { title: string }
+         - Call chatRepository.update()
+         - Return 200 with updated chat
+      
+      5. DELETE /chats/:id - Soft delete chat
+         - Param: id
+         - Call chatRepository.softDelete()
+         - Return 204 No Content
+      
+      6. POST /chats/:id/messages - Create message in chat
+         - Param: id (chatId)
+         - Body: { role: string, content: string, tokenCount: number }
+         - Call chatMessageRepository.create()
+         - Optionally sync to memory using chatMemorySyncService
+         - Return 201 with message data
+      
+      7. GET /chats/:id/messages - List messages in chat
+         - Param: id (chatId)
+         - Query: ?limit=number (optional)
+         - Call chatMessageRepository.findByChatId()
+         - Return 200 with messages array
+      
+      8. POST /chats/:chatId/messages/:messageId/attachments - Upload attachment
+         - Params: chatId, messageId
+         - Content-Type: multipart/form-data
+         - Parse file upload, save to disk
+         - Call chatMessageRepository.createAttachment()
+         - Return 201 with attachment data
+      
+      9. POST /chats/:id/checkpoints - Create checkpoint
+         - Param: id (chatId)
+         - Body: { messageId: string, checkpointNumber: number }
+         - Call chatMessageRepository.createCheckpoint()
+         - Return 201 with checkpoint data
+      
+      10. GET /chats/:id/checkpoints - List checkpoints
+          - Param: id (chatId)
+          - Call chatMessageRepository.findCheckpointsByChatId()
+          - Return 200 with checkpoints array
+      
+      Error handling:
+      - Wrap all handlers in try-catch
+      - Return appropriate HTTP status codes
+      - Return JSON error responses: { error: string }
+      
+      Import Hono from 'hono'
+      Import repositories and services from @/repositories and @/services
+      Export default Hono app instance
+      
+      File-level metadata:
+      - @module ChatAPI
+      - @scope src/api/v1/chat.ts
+      - @uses ChatRepository, ChatMessageRepository, ChatMemorySyncService
+      - @category API
+      - @group chat-api
+    nextState: update_api_index
+    onError: error_recovery_api
+
+  update_api_index:
+    type: modify_file
+    filePath: src/api/index.ts
+    modificationDescription: |
+      Mount chat routes in main API router:
+      
+      1. Import chat routes: import chatRoutes from '@/api/v1/chat'
+      2. Mount at /v1/chat: app.route('/v1/chat', chatRoutes)
+      
+      Add import at top with other route imports.
+      Add mount call with other route mounts.
+      Preserve existing code structure.
+      Follow existing patterns in file.
+    nextState: update_types_index
+    onError: error_recovery_api
+
+  update_types_index:
+    type: modify_file
+    filePath: src/types/index.ts
+    modificationDescription: |
+      Add TypeScript type definitions for chat feature:
+      
+      1. DbChatRow interface (snake_case):
+         - id: string
+         - user_id: string
+         - title: string
+         - created_at: Date
+         - updated_at: Date
+         - deleted_at: Date | null
+      
+      2. DbChatMessageRow interface (snake_case):
+         - id: string
+         - chat_id: string
+         - role: string
+         - content: string
+         - token_count: number
+         - created_at: Date
+         - deleted_at: Date | null
+      
+      3. DbChatAttachmentRow interface (snake_case):
+         - id: string
+         - message_id: string
+         - file_name: string
+         - file_path: string
+         - file_size: number
+         - mime_type: string
+         - created_at: Date
+      
+      4. DbChatMessageCheckpointRow interface (snake_case):
+         - id: string
+         - chat_id: string
+         - message_id: string
+         - checkpoint_number: number
+         - created_at: Date
+      
+      5. Result<T> type (if not exists):
+         - success: boolean
+         - data?: T
+         - error?: string
+      
+      Add JSDoc comments for each type.
+      Export all new types.
+      Preserve existing types in file.
+    nextState: completion
+    onError: error_recovery_types
+
+  # Error Recovery States
+  error_recovery_migration:
+    type: error_recovery
+    nextState: architect_escalation_migration
+    description: Attempt to fix migration syntax errors or constraint issues
+
+  error_recovery_domain:
+    type: error_recovery
+    nextState: architect_escalation_domain
+    description: Attempt to fix domain model structure or method signature issues
+
+  error_recovery_repository:
+    type: error_recovery
+    nextState: architect_escalation_repository
+    description: Attempt to fix repository method implementations or SQL queries
+
+  error_recovery_service:
+    type: error_recovery
+    nextState: architect_escalation_service
+    description: Attempt to fix service integration or dependency issues
+
+  error_recovery_api:
+    type: error_recovery
+    nextState: architect_escalation_api
+    description: Attempt to fix API route handlers or request/response handling
+
+  error_recovery_types:
+    type: error_recovery
+    nextState: architect_escalation_types
+    description: Attempt to fix TypeScript type definitions or interface issues
+
+  # Escalation States
+  architect_escalation_migration:
+    type: architect_escalation
+    reason: Unable to resolve database migration issues after error recovery attempt
+    terminal: true
+
+  architect_escalation_domain:
+    type: architect_escalation
+    reason: Unable to resolve domain model structure issues after error recovery attempt
+    terminal: true
+
+  architect_escalation_repository:
+    type: architect_escalation
+    reason: Unable to resolve repository implementation issues after error recovery attempt
+    terminal: true
+
+  architect_escalation_service:
+    type: architect_escalation
+    reason: Unable to resolve service integration issues after error recovery attempt
+    terminal: true
+
+  architect_escalation_api:
+    type: architect_escalation
+    reason: Unable to resolve API route implementation issues after error recovery attempt
+    terminal: true
+
+  architect_escalation_types:
+    type: architect_escalation
+    reason: Unable to resolve TypeScript type definition issues after error recovery attempt
+    terminal: true
+
+  # Completion State
+  completion:
+    type: completion
+    terminal: true
+    description: Chat feature implementation complete with all components created and integrated
+
+# Acceptance Criteria
+acceptanceCriteria:
+  - Database migration creates 4 tables with correct schema and indexes
+  - All 4 domain models have fromDbRow() and toDbRow() methods
+  - ChatRepository implements 5 methods with Result return types
+  - ChatMessageRepository implements 8 methods with Result return types
+  - ChatMemorySyncService implements 2 public methods and 1 private method
+  - Chat API routes file implements 10 endpoints with proper error handling
+  - API index mounts chat routes at /v1/chat
+  - Types index exports 4 DbRow interfaces and Result type
+  - All files follow two-block documentation format
+  - All functions have explicit return types
+  - No TypeScript strict mode violations
+  - Database uses snake_case, domain uses camelCase
+  - All repositories extend BaseRepository and use validateRequired/catch methods
+  - File upload handling uses multipart/form-data
+  - Soft deletes use deleted_at column, not hard deletes
+
+# Dependencies
+dependencies:
+  external:
+    - hono: API framework
+    - postgres: Database client
+    - multipart: File upload parsing
+  internal:
+    - "@/repositories/base-repository": BaseRepository class
+    - "@/services/memory-service": MemoryService (assumed to exist)
+    - "@/domain/chat": Domain models
+    - "@/types": Type definitions
+
+# Validation Steps
+validation:
+  - Run TypeScript compiler to check for errors
+  - Verify migration can be applied to database
+  - Check all imports resolve correctly
+  - Verify all exported symbols have two-block documentation
+  - Confirm Result type usage in all repository/service methods
+  - Validate API routes follow RESTful conventions
+  - Check error handling in all async functions
+
+# Notes
+notes:
+  - Migration number 015 assumes previous migrations exist up to 014
+  - MemoryService integration is optional but recommended
+  - File uploads should be stored in configurable directory
+  - Attachment file paths should be relative to upload directory
+  - Checkpoints enable conversation branching/rollback features
+  - Soft deletes preserve data integrity and enable recovery
+  - Token counts enable usage tracking and billing

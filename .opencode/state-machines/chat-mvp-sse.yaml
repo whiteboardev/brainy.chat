@@ -1,0 +1,574 @@
+name: Chat MVP with SSE Streaming
+description: |
+  Implements core chat functionality with Server-Sent Events (SSE) streaming for AI responses.
+  Phase 1 focuses on basic messaging without file attachments, memory sync, or codebase search.
+
+context:
+  project: BrAIny AI Coding Agent
+  stack:
+    runtime: Bun
+    language: TypeScript (strict mode)
+    database: PostgreSQL + pgvector
+    framework: Hono (API)
+  conventions:
+    imports: absolute from @/
+    async: prefer async/await
+    types: explicit return types required
+    tests: co-located (*.test.ts)
+    naming:
+      variables_functions: camelCase
+      classes_types_interfaces: PascalCase
+      constants: SCREAMING_SNAKE_CASE
+      files: kebab-case.ts
+    documentation: two-block format (agent metadata + JSDoc)
+    database: snake_case
+    domain: camelCase
+
+initialState: create_migration
+
+states:
+  # ============================================================================
+  # STATE 1: Database Migration
+  # ============================================================================
+  create_migration:
+    type: create_file
+    filePath: docker/postgres/migration_015_add_chats.sql
+    description: |
+      Create database migration for chats and chat_messages tables.
+      
+      Tables:
+      - chats: id (uuid), project_id (uuid FK), user_id (uuid FK), title (text), 
+               created_at (timestamptz), updated_at (timestamptz)
+      - chat_messages: id (uuid), chat_id (uuid FK), user_id (uuid FK), 
+                       content (text), role (text), created_at (timestamptz)
+      
+      Indexes:
+      - chats: project_id, user_id, created_at DESC
+      - chat_messages: chat_id, created_at ASC
+      
+      Foreign keys with CASCADE delete for cleanup.
+    
+    contentRequirements:
+      - Use gen_random_uuid() for id defaults
+      - Add NOT NULL constraints where appropriate
+      - Create indexes for efficient queries
+      - Add foreign key constraints with ON DELETE CASCADE
+      - Follow existing migration patterns in docker/postgres/
+    
+    nextState: create_chat_model
+    onError: architect_escalation_migration
+    
+    acceptanceCriteria:
+      - Migration file follows naming convention migration_015_add_chats.sql
+      - chats table has all required columns with correct types
+      - chat_messages table has all required columns with correct types
+      - Indexes created for project_id, user_id, chat_id, created_at
+      - Foreign keys reference correct tables with CASCADE delete
+      - SQL syntax is valid PostgreSQL
+
+  # ============================================================================
+  # STATE 2: Chat Domain Model
+  # ============================================================================
+  create_chat_model:
+    type: create_file
+    filePath: src/domain/model/Chat.ts
+    description: |
+      Create Chat domain model with transformation methods.
+      
+      Interface Chat:
+      - id: string
+      - projectId: string
+      - userId: string
+      - title: string
+      - createdAt: Date
+      - updatedAt: Date
+      
+      Static methods:
+      - fromDbRow(row: any): Chat - Transform snake_case DB row to camelCase
+      - toDbRow(chat: Partial<Chat>): any - Transform camelCase to snake_case
+    
+    contentRequirements:
+      - Export interface Chat with all fields
+      - Implement fromDbRow() for DB → domain transformation
+      - Implement toDbRow() for domain → DB transformation
+      - Use two-block documentation format
+      - Add @category Domain, @group chat-core
+      - Include validation for required fields
+      - Handle Date conversions properly
+    
+    nextState: create_chat_message_model
+    onError: architect_escalation_model
+    
+    acceptanceCriteria:
+      - Interface Chat exported with correct types
+      - fromDbRow() transforms snake_case to camelCase
+      - toDbRow() transforms camelCase to snake_case
+      - Date fields handled correctly
+      - Two-block documentation present
+      - TypeScript strict mode compliant
+
+  # ============================================================================
+  # STATE 3: ChatMessage Domain Model
+  # ============================================================================
+  create_chat_message_model:
+    type: create_file
+    filePath: src/domain/model/ChatMessage.ts
+    description: |
+      Create ChatMessage domain model with transformation methods.
+      
+      Interface ChatMessage:
+      - id: string
+      - chatId: string
+      - userId: string
+      - content: string
+      - role: 'user' | 'assistant' | 'system'
+      - createdAt: Date
+      
+      Static methods:
+      - fromDbRow(row: any): ChatMessage
+      - toDbRow(message: Partial<ChatMessage>): any
+    
+    contentRequirements:
+      - Export interface ChatMessage with all fields
+      - Use string literal union for role field
+      - Implement fromDbRow() and toDbRow()
+      - Use two-block documentation format
+      - Add @category Domain, @group chat-core
+      - Handle Date conversions properly
+    
+    nextState: update_types_index
+    onError: architect_escalation_model
+    
+    acceptanceCriteria:
+      - Interface ChatMessage exported with correct types
+      - Role field uses string literal union type
+      - fromDbRow() and toDbRow() implemented
+      - Date fields handled correctly
+      - Two-block documentation present
+      - TypeScript strict mode compliant
+
+  # ============================================================================
+  # STATE 4: Update Types Index
+  # ============================================================================
+  update_types_index:
+    type: modify_file
+    filePath: src/types/index.ts
+    description: |
+      Add ChatRole enum and MessageType enum to types index.
+      
+      Add:
+      - export enum ChatRole { User = 'user', Assistant = 'assistant', System = 'system' }
+      - export enum MessageType { Text = 'text', Code = 'code', Error = 'error' }
+      
+      These enums will be used across chat functionality for type safety.
+    
+    modificationRequirements:
+      - Read existing file first
+      - Add enums at appropriate location (with other enums)
+      - Add two-block documentation for each enum
+      - Use @category Types, @group chat-types
+      - Maintain existing code style
+    
+    nextState: create_chat_repository
+    onError: architect_escalation_types
+    
+    acceptanceCriteria:
+      - ChatRole enum exported with correct values
+      - MessageType enum exported with correct values
+      - Two-block documentation added
+      - No existing code broken
+      - TypeScript compiles without errors
+
+  # ============================================================================
+  # STATE 5: Chat Repository
+  # ============================================================================
+  create_chat_repository:
+    type: create_file
+    filePath: src/repositories/chat.ts
+    description: |
+      Create ChatRepository extending BaseRepository pattern.
+      
+      Methods:
+      - create(data: { projectId, userId, title }): Promise<Result<Chat>>
+      - listByProjectId(projectId: string, userId: string): Promise<Result<Chat[]>>
+      - getById(chatId: string, userId: string): Promise<Result<Chat>>
+      - delete(chatId: string, userId: string): Promise<Result<void>>
+      
+      Use BaseRepository.validateRequired() and .catch() patterns.
+      Return Result type: { success: boolean, data?: T, error?: string }
+    
+    contentRequirements:
+      - Import Chat model and BaseRepository
+      - Implement all CRUD methods
+      - Use validateRequired() for input validation
+      - Use .catch() for error handling
+      - Add userId checks for authorization
+      - Use two-block documentation format
+      - Add @category Database, @group chat-repository
+      - Order by created_at DESC for list queries
+    
+    nextState: create_chat_message_repository
+    onError: architect_escalation_repository
+    
+    acceptanceCriteria:
+      - ChatRepository class exported
+      - All methods return Result type
+      - Input validation using validateRequired()
+      - Error handling using .catch()
+      - SQL queries use parameterized statements
+      - Authorization checks included (userId)
+      - Two-block documentation present
+      - TypeScript strict mode compliant
+
+  # ============================================================================
+  # STATE 6: ChatMessage Repository
+  # ============================================================================
+  create_chat_message_repository:
+    type: create_file
+    filePath: src/repositories/chatMessage.ts
+    description: |
+      Create ChatMessageRepository extending BaseRepository pattern.
+      
+      Methods:
+      - create(data: { chatId, userId, content, role }): Promise<Result<ChatMessage>>
+      - listByChatId(chatId: string, userId: string): Promise<Result<ChatMessage[]>>
+      - getById(messageId: string, userId: string): Promise<Result<ChatMessage>>
+      
+      Use BaseRepository.validateRequired() and .catch() patterns.
+      Return Result type: { success: boolean, data?: T, error?: string }
+    
+    contentRequirements:
+      - Import ChatMessage model and BaseRepository
+      - Implement all methods
+      - Use validateRequired() for input validation
+      - Use .catch() for error handling
+      - Add userId checks via chat ownership
+      - Use two-block documentation format
+      - Add @category Database, @group chat-repository
+      - Order by created_at ASC for message history
+    
+    nextState: create_llm_stream_service
+    onError: architect_escalation_repository
+    
+    acceptanceCriteria:
+      - ChatMessageRepository class exported
+      - All methods return Result type
+      - Input validation using validateRequired()
+      - Error handling using .catch()
+      - SQL queries use parameterized statements
+      - Authorization checks via chat ownership
+      - Messages ordered chronologically (ASC)
+      - Two-block documentation present
+      - TypeScript strict mode compliant
+
+  # ============================================================================
+  # STATE 7: LLM Streaming Service
+  # ============================================================================
+  create_llm_stream_service:
+    type: create_file
+    filePath: src/services/llmStream.ts
+    description: |
+      Create LLM streaming service for SSE responses.
+      
+      Class LLMStreamService:
+      - streamChatResponse(messages: ChatMessage[], onChunk: (delta: string) => void): Promise<string>
+      
+      Uses existing LLMService for Anthropic/OpenAI integration.
+      Streams response chunks via callback, returns full response.
+      
+      SSE Event Format:
+      - Content chunk: { event: 'content', data: { delta: 'text' } }
+      - Completion: { event: 'done', data: {} }
+      - Error: { event: 'error', data: { error: 'message' } }
+    
+    contentRequirements:
+      - Import existing LLMService
+      - Implement streamChatResponse() method
+      - Convert ChatMessage[] to LLM API format
+      - Handle streaming from Anthropic/OpenAI
+      - Call onChunk callback for each delta
+      - Accumulate and return full response
+      - Handle errors gracefully
+      - Use two-block documentation format
+      - Add @category API, @group llm-streaming
+      - Add @uses LLMService, Anthropic, OpenAI
+    
+    nextState: create_chat_routes
+    onError: architect_escalation_service
+    
+    acceptanceCriteria:
+      - LLMStreamService class exported
+      - streamChatResponse() method implemented
+      - Integrates with existing LLMService
+      - Calls onChunk callback for streaming
+      - Returns complete response text
+      - Error handling implemented
+      - Two-block documentation present
+      - TypeScript strict mode compliant
+
+  # ============================================================================
+  # STATE 8: Chat API Routes
+  # ============================================================================
+  create_chat_routes:
+    type: create_file
+    filePath: src/api/v1/chat.ts
+    description: |
+      Create Hono chat API routes.
+      
+      Endpoints:
+      - POST /v1/projects/:projectId/chats - Create new chat
+      - GET /v1/projects/:projectId/chats - List project chats
+      - GET /v1/chats/:chatId - Get chat details
+      - DELETE /v1/chats/:chatId - Delete chat
+      - POST /v1/chats/:chatId/messages - Send message (stores user msg, triggers LLM)
+      - GET /v1/chats/:chatId/messages - List chat messages (history)
+      - GET /v1/chats/:chatId/stream - SSE stream of AI response
+      
+      Use middleware for authentication (userId from context).
+      Return consistent JSON responses.
+      SSE endpoint uses text/event-stream content type.
+    
+    contentRequirements:
+      - Import Hono, repositories, services
+      - Create Hono app instance
+      - Implement all 7 endpoints
+      - Use authentication middleware
+      - Validate request bodies
+      - Handle errors with appropriate status codes
+      - SSE endpoint: set headers, stream events, close connection
+      - Use two-block documentation format
+      - Add @category API, @group chat-routes
+      - Add @uses ChatRepository, ChatMessageRepository, LLMStreamService
+    
+    nextState: update_api_index
+    onError: architect_escalation_routes
+    
+    acceptanceCriteria:
+      - All 7 endpoints implemented
+      - Authentication middleware applied
+      - Request validation present
+      - Error handling with status codes
+      - SSE endpoint uses text/event-stream
+      - SSE events follow format specification
+      - Repositories and services integrated
+      - Two-block documentation present
+      - TypeScript strict mode compliant
+
+  # ============================================================================
+  # STATE 9: Update API Index
+  # ============================================================================
+  update_api_index:
+    type: modify_file
+    filePath: src/api/index.ts
+    description: |
+      Mount chat routes in main API application.
+      
+      Add:
+      - import chatRoutes from './v1/chat';
+      - app.route('/v1', chatRoutes);
+      
+      Ensure chat routes are mounted at correct path.
+    
+    modificationRequirements:
+      - Read existing file first
+      - Import chat routes module
+      - Mount routes with app.route()
+      - Maintain existing route structure
+      - Preserve existing code style
+    
+    nextState: completion
+    onError: architect_escalation_integration
+    
+    acceptanceCriteria:
+      - Chat routes imported
+      - Routes mounted at /v1 path
+      - No existing routes broken
+      - TypeScript compiles without errors
+      - API structure maintained
+
+  # ============================================================================
+  # TERMINAL STATES
+  # ============================================================================
+  completion:
+    type: completion
+    terminal: true
+    description: |
+      Chat MVP with SSE streaming implementation complete.
+      
+      Implemented:
+      ✓ Database migration (chats, chat_messages tables)
+      ✓ Domain models (Chat, ChatMessage)
+      ✓ Type definitions (ChatRole, MessageType enums)
+      ✓ Repositories (ChatRepository, ChatMessageRepository)
+      ✓ LLM streaming service (LLMStreamService)
+      ✓ API routes (7 endpoints including SSE)
+      ✓ API integration (routes mounted)
+      
+      Next steps (Phase 2):
+      - File attachments support
+      - Memory sync integration
+      - Codebase search integration
+      - Advanced chat features (edit, regenerate)
+    
+    acceptanceCriteria:
+      - All files created successfully
+      - TypeScript compiles without errors
+      - Database migration ready to run
+      - API endpoints accessible
+      - SSE streaming functional
+      - Code follows BrAIny conventions
+      - Two-block documentation complete
+
+  # ============================================================================
+  # ERROR RECOVERY STATES
+  # ============================================================================
+  architect_escalation_migration:
+    type: architect_escalation
+    terminal: true
+    reason: |
+      Failed to create database migration.
+      Possible issues:
+      - Unclear table schema requirements
+      - Foreign key constraint conflicts
+      - Index strategy questions
+      - Migration numbering conflicts
+    
+    informationNeeded:
+      - Clarify table schema requirements
+      - Resolve foreign key dependencies
+      - Confirm index strategy
+      - Check existing migration numbers
+
+  architect_escalation_model:
+    type: architect_escalation
+    terminal: true
+    reason: |
+      Failed to create domain model.
+      Possible issues:
+      - Unclear model structure
+      - Type definition conflicts
+      - Transformation logic ambiguity
+      - Missing dependencies
+    
+    informationNeeded:
+      - Clarify model requirements
+      - Resolve type conflicts
+      - Define transformation rules
+      - Identify missing dependencies
+
+  architect_escalation_types:
+    type: architect_escalation
+    terminal: true
+    reason: |
+      Failed to update types index.
+      Possible issues:
+      - Existing type conflicts
+      - Enum value collisions
+      - Import/export issues
+      - File structure problems
+    
+    informationNeeded:
+      - Review existing types
+      - Resolve naming conflicts
+      - Clarify type requirements
+      - Check file structure
+
+  architect_escalation_repository:
+    type: architect_escalation
+    terminal: true
+    reason: |
+      Failed to create repository.
+      Possible issues:
+      - BaseRepository pattern unclear
+      - SQL query complexity
+      - Authorization logic ambiguity
+      - Error handling strategy
+    
+    informationNeeded:
+      - Clarify BaseRepository usage
+      - Review SQL requirements
+      - Define authorization rules
+      - Confirm error handling approach
+
+  architect_escalation_service:
+    type: architect_escalation
+    terminal: true
+    reason: |
+      Failed to create LLM streaming service.
+      Possible issues:
+      - LLMService integration unclear
+      - Streaming implementation complexity
+      - SSE format ambiguity
+      - Error handling strategy
+    
+    informationNeeded:
+      - Review LLMService API
+      - Clarify streaming requirements
+      - Define SSE event format
+      - Confirm error handling
+
+  architect_escalation_routes:
+    type: architect_escalation
+    terminal: true
+    reason: |
+      Failed to create API routes.
+      Possible issues:
+      - Hono framework usage unclear
+      - Endpoint requirements ambiguous
+      - SSE implementation complexity
+      - Authentication middleware missing
+    
+    informationNeeded:
+      - Review Hono patterns
+      - Clarify endpoint requirements
+      - Define SSE implementation
+      - Check authentication setup
+
+  architect_escalation_integration:
+    type: architect_escalation
+    terminal: true
+    reason: |
+      Failed to integrate chat routes.
+      Possible issues:
+      - API structure conflicts
+      - Route mounting strategy unclear
+      - Import path issues
+      - Existing code incompatibility
+    
+    informationNeeded:
+      - Review API structure
+      - Clarify mounting strategy
+      - Resolve import issues
+      - Check compatibility
+
+# ==============================================================================
+# METADATA
+# ==============================================================================
+metadata:
+  version: 1.0.0
+  created: 2026-01-12
+  author: BrAIny Architect
+  estimatedDuration: 2-3 hours
+  complexity: medium
+  dependencies:
+    - Existing LLMService
+    - BaseRepository pattern
+    - Hono framework
+    - PostgreSQL database
+  
+  phase: 1 (MVP)
+  futurePhases:
+    - phase2: File attachments, memory sync, codebase search
+    - phase3: Advanced features (edit, regenerate, branching)
+  
+  testingStrategy:
+    - Manual API testing with curl/Postman
+    - SSE stream verification
+    - Database query validation
+    - Integration testing with frontend
+  
+  rollbackStrategy:
+    - Revert migration if needed
+    - Remove chat routes from API
+    - Delete created files
+    - Restore previous API state
